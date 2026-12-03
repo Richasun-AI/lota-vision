@@ -79,8 +79,7 @@ function annotationTaskEditor(){
   if(bad.length)throw Error("这些不是合规的标签代码："+bad.join("、")+"。代码只能用小写字母、数字和 _ . -；中英文名不用填，勾选列表里对应的那一项即可");
   const value={name:name.value.trim(),task:task.value,classes:labels,require_site:site.checked};
   if(url.value.trim())value.label_studio={base_url:url.value.trim(),project_id:Number(studioId.value),token_env:env.value.trim(),local_files_root:files.value.trim()};
-  config.annotation_tasks={...definitions,[taskId]:value};
-  await request(pathFor(project),"PUT",{config,expected_revision:project.revision});
+  await saveProjectConfig(project,(fresh)=>{fresh.annotation_tasks={...(fresh.annotation_tasks||{}),[taskId]:value};});
   saveAnnotationTask(project,taskId);dialog.close();await initialize(project.id);
  });
  openDialog("标注任务管理",form,true);

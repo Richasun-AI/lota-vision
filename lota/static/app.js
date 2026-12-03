@@ -130,6 +130,21 @@ async function request(path, method = "GET", body, mode = "json") {
   return mode === "blob" ? response.blob() : response.status === 204 ? null : response.json();
 }
 
+// 保存子项目配置：保存时先取最新配置，只把这个编辑框管的那部分改上去，再按最新版本号保存。
+// 后台任务（比如按照片类型抽图会自动加类别）随时会改配置；用打开窗口时的旧配置整份覆盖，要么报
+// “Project revision changed”，要么把后台的改动冲掉。保存时又被改了就重取再试一次。
+async function saveProjectConfig(project, apply) {
+  for (let attempt = 0; ; attempt++) {
+    const latest = await request(pathFor(project));
+    const config = structuredClone(latest.config);
+    apply(config, latest.config);
+    try {
+      return await request(pathFor(project), "PUT", {config, expected_revision: latest.revision});
+    } catch (e) {
+      if (attempt >= 2 || !/revision changed/i.test(e.message)) throw e;
+    }
+  }
+}
 function pathFor(project = state.project) {
   if (!project) throw new Error("请选择子项目场景");
   return "/api/projects/" + encodeURIComponent(project.id);
@@ -494,9 +509,12 @@ function scenarioDialog(project) {
       media_base: studioMedia.value.trim() || null, local_files_root: studioLocal.value.trim() || null,
     };
     const id = identifier.value.trim();
-    await request("/api/projects/" + encodeURIComponent(id), "PUT", {
-      config, ...(project ? {expected_revision: project.revision} : {}),
+    if (project) await saveProjectConfig({id}, (fresh) => {
+      const keep = {categories: fresh.categories || {}, annotation_tasks: fresh.annotation_tasks || {}};
+      for (const k of ["label_studio", ...Object.keys(config)]) delete fresh[k];   // 表单没填 Label Studio = 去掉连接，和以前一样
+      Object.assign(fresh, config, keep);
     });
+    else await request("/api/projects/" + encodeURIComponent(id), "PUT", {config});
     dialog.close();
     notifyUser("场景已保存");
     await initialize(id);
@@ -1056,10 +1074,10 @@ function addClassDialog(project = state.project) {
     "添加", async () => {
       const v = code.value.trim().toLowerCase().replace(/[\s-]+/g, "_");
       if (!/^[a-z0-9][a-z0-9_.-]{0,63}$/.test(v)) throw Error("类别代码只能用小写字母、数字、下划线、点、短横线");
-      const config = structuredClone(project.config);
-      if (config.classes.includes(v)) throw Error("已经有这个类别：" + v);
-      config.classes = [...config.classes, v];
-      await request(pathFor(project), "PUT", {config, expected_revision: project.revision});
+      await saveProjectConfig(project, (config) => {
+        if (config.classes.includes(v)) throw Error("已经有这个类别：" + v);
+        config.classes = [...config.classes, v];
+      });
       dialog.close(); await initialize(project.id); notifyUser("已添加类别 " + v);
     }), true);
 }

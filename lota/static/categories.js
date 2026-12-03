@@ -6,7 +6,7 @@ async function categoryEditor(){
  const project=state.project,config=structuredClone(project.config);
  const seen=await request(pathFor(project)+"/sorting?limit=1");
  const definitions=config.categories||{};
- const codes=[...new Set([...Object.keys(definitions),...config.classes,...Object.keys(seen.categories)])];
+ const codes=[...new Set([...Object.keys(definitions),...config.classes,...Object.keys(seen.categories)])],opened=new Set(Object.keys(definitions));
  const body=h("div",{}),rows=[];
  const search=textInput("",{placeholder:"搜索代码或名称"});
  const list=h("div",{style:"max-height:60vh;overflow:auto"});
@@ -97,8 +97,12 @@ async function categoryEditor(){
    if(categories[code])throw Error("类别代码重复："+code);
    categories[code]={name,name_en:c.english.value.trim(),description:c.description.value.trim(),enabled:c.enabled.checked};
   }
-  config.categories=categories;
-  await request(pathFor(project),"PUT",{config,expected_revision:project.revision});
+  // 编辑器打开时有的类别按编辑结果（含删除）；打开之后后台加的（比如抽图自动加的）保留
+  await saveProjectConfig(project,(fresh)=>{
+   const merged={};
+   for(const [k,v] of Object.entries(fresh.categories||{}))if(!opened.has(k))merged[k]=v;
+   fresh.categories={...merged,...categories};
+  });
   dialog.close();await initialize(project.id);notifyUser("类别已保存");
  }),true);
 }
