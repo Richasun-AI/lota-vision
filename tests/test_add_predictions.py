@@ -29,10 +29,10 @@ def task(tid, image_id, annotated=False):
 
 
 class AddPredictionsTest(unittest.TestCase):
-    def _run(self, client, meta, **kw):
+    def _run(self, client, meta, classes=("weed",), **kw):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        c = SimpleNamespace(directory=Path(tmp.name), scenario=SimpleNamespace(task="detect", classes=["weed"]),
+        c = SimpleNamespace(directory=Path(tmp.name), scenario=SimpleNamespace(task="detect", classes=list(classes)),
                             image_paths=lambda ids: [f"/img/{i}.jpg" for i in ids])
         pred = lambda d, sel, paths, **k: {"predictions": [
             {"path": p, "width": 100, "height": 50, "detections": [{"label": "weed", "confidence": 0.8, "xyxy": [10, 5, 60, 25]}]} for p in paths]}
@@ -59,6 +59,16 @@ class AddPredictionsTest(unittest.TestCase):
     def test_class_mismatch_refused(self):
         with self.assertRaises(ValueError):
             self._run(FakeLS([], {}), {"version": "old", "task": "detect", "classes": ["camera"]})
+        with self.assertRaises(ValueError):   # 任务类型不同
+            self._run(FakeLS([], {}), {"version": "old", "task": "segment", "classes": ["weed"]})
+
+    def test_model_trained_before_new_labels_still_allowed(self):
+        """加了新标签后，旧模型的类别是现在标签的一部分：照样补预测，提示哪些新标签不会有框"""
+        client = FakeLS([task(1, "a")], {})
+        out = self._run(client, {"version": "m-v3", "task": "detect", "classes": ["weed"]}, classes=["weed", "battery", "spd"])
+        self.assertEqual([p["task"] for p in client.posted], [1])
+        self.assertEqual(out["not_covered"], ["battery", "spd"])
+        self.assertIn("battery、spd", out["message"])
 
 
 if __name__ == "__main__":

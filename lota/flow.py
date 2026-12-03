@@ -1207,9 +1207,16 @@ def add_predictions(c, selector="latest", confidence=0.25, device="0", only_unla
     client, pid, task = _ls_client(ls), ls["project_id"], c.scenario.task
     meta, _ = resolve_model(Path(c.directory), selector)
     version = meta["version"]
-    if meta.get("task") != task or list(meta.get("classes") or []) != list(c.scenario.classes):
-        raise ValueError(f"模型 {version} 的类别 {meta.get('classes')} 和当前标注任务的标签 {list(c.scenario.classes)} 不一样，"
-                         "补进去的框类别会对不上；换一个按现在标签训练的模型")
+    # 预测框按类别名字写进 Label Studio：模型的类别都在现在的标签里就行（加了新标签后，旧模型照样能给老类别补框，
+    # 新标签它不认识、不会出框）；模型里有现在标签里没有的类别才拒绝，那些框在 Label Studio 里对不上
+    model_classes, current = list(meta.get("classes") or []), list(c.scenario.classes)
+    if meta.get("task") != task:
+        raise ValueError(f"模型 {version} 是 {meta.get('task')} 任务，当前标注任务是 {task}；换一个同类型的模型")
+    unknown = [k for k in model_classes if k not in current]
+    if unknown or not model_classes:
+        raise ValueError(f"模型 {version} 的类别 {model_classes} 里有当前标注任务没有的标签 {unknown}，"
+                         f"补进去的框类别会对不上（现在的标签：{current}）；换一个按现在标签训练的模型")
+    not_covered = [k for k in current if k not in model_classes]
     names, dropped = _project_names(c.directory), excluded_images(c.directory)
     targets, labeled = [], 0
     for t in client.list_tasks(pid):
@@ -1260,9 +1267,12 @@ def add_predictions(c, selector="latest", confidence=0.25, device="0", only_unla
     base = ls.get("base_url") or ""
     return {"model_version": version, "added": added, "boxes": boxes, "already": already, "missing_image": missing,
             "skipped_labeled": labeled if only_unlabeled else 0, "url": f"{base}/projects/{pid}" if base else "",
+            "not_covered": not_covered,
             "message": f"给 {added} 个任务补上了 {version} 的预测（{boxes} 个框）" + (f"，{already} 个以前补过" if already else "") +
                        (f"，跳过已标过的 {labeled} 个" if only_unlabeled and labeled else "") +
-                       f"。在 Label Studio 里选中任务 → Actions → Create Annotations From Predictions → 选 {version}"}
+                       f"。在 Label Studio 里选中任务 → Actions → Create Annotations From Predictions → 选 {version}" +
+                       (f"。注意：这个模型没学过 {len(not_covered)} 个新标签（{'、'.join(not_covered)}），这些类别不会有预测框，要人工补画"
+                        if not_covered else "")}
 
 
 TOOLS.update({
