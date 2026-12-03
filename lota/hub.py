@@ -582,6 +582,72 @@ def register_overview(router, engine, directory):
         from .flow import review_tab_status
         return review_tab_status(_scope(project_id, annotation_task)[0], kind)
 
+    def _push_batches(project_id, annotation_task="", limit=10):
+        """当前标注任务最近几次“提交所选图片”（从任务记录里读）：哪天、几张、新送去几个、图片分别是什么类别"""
+        if not hasattr(engine.store, "connection"):
+            return []
+        with engine.store.connection() as db:
+            rows = db.execute("SELECT id, created, spec, outputs FROM jobs WHERE project_id=? AND status='succeeded' "
+                              "AND (kind IN ('labels.push', 'labels.push_prelabel') OR kind LIKE 'workflow:%') ORDER BY created DESC LIMIT 300",
+                              (project_id,)).fetchall()
+        out = []
+        for job_id, created, spec, outputs in rows:
+            try:
+                spec, outputs = json.loads(spec or "{}"), json.loads(outputs or "{}")
+            except ValueError:
+                continue
+            for step in spec.get("steps") or []:
+                args = step.get("args") or {}
+                ids = args.get("image_ids")
+                if step.get("tool") not in ("labels.push", "labels.push_prelabel") or not isinstance(ids, list) or not ids:
+                    continue
+                if (args.get("annotation_task") or "") != (annotation_task or ""):
+                    continue
+                res = (outputs or {}).get(step.get("id")) or {}
+                out.append({"job_id": job_id, "step": step.get("id"), "created": created, "image_ids": ids,
+                            "pushed": res.get("pushed"), "existing": res.get("existing"), "ls_project": res.get("project_id"),
+                            "prelabel": step.get("tool") == "labels.push_prelabel"})
+            if len(out) >= limit:
+                break
+        return out[:limit]
+
+    @router.get("/projects/{project_id}/hub/push-batches", tags=["hub"])
+    def project_push_batches(project_id: str, annotation_task: str = ""):
+        """标注系统页“最近提交的批次”：新抽的照片类型、新加类别要标的图送进 Label Studio 后，混在旧任务里不好找，从这里一键只看这一批"""
+        from collections import Counter
+        from .learning import human_labels
+        _scope(project_id, annotation_task)   # 标注任务不存在时报 400
+        batches = _push_batches(project_id, annotation_task)
+        try:
+            cats = human_labels(directory(project_id))   # 照片类别属于子项目
+        except Exception:
+            cats = {}
+        for b in batches:
+            ids = b.pop("image_ids")
+            b["images"] = len(ids)
+            b["categories"] = Counter(cats.get(i) or "未归类" for i in ids).most_common(5)
+        return batches
+
+    @router.post("/projects/{project_id}/hub/batch-tab", tags=["hub"])
+    def project_batch_tab(project_id: str, payload: dict = Body(...)):
+        """在 Label Studio 里建“LOTA·最近提交的一批”标签页，只显示某一次提交送去的任务。后台跑，GET 同一地址看进度"""
+        from .flow import batch_tab_start
+        annotation_task = payload.get("annotation_task") or ""
+        d, cfg, classes, task, root = _scope(project_id, annotation_task)
+        if not (cfg or {}).get("project_id"):
+            raise HTTPException(400, "还没连接 Label Studio")
+        batch = next((b for b in _push_batches(project_id, annotation_task, 50)
+                      if b["job_id"] == payload.get("job_id") and (not payload.get("step") or b["step"] == payload.get("step"))), None)
+        if not batch:
+            raise HTTPException(404, "找不到这次提交记录")
+        public = load_settings(root)["label_studio"].get("public_url") or ""
+        return batch_tab_start(d, cfg, batch["image_ids"], public)
+
+    @router.get("/projects/{project_id}/hub/batch-tab", tags=["hub"])
+    def project_batch_tab_status(project_id: str, annotation_task: str = ""):
+        from .flow import review_tab_status
+        return review_tab_status(_scope(project_id, annotation_task)[0], "batch")
+
     @router.get("/overview", tags=["hub"])
     def overview():
         from .agent import load_pipelines, recent_inspections

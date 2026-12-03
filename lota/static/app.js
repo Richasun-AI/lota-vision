@@ -10,6 +10,7 @@ const state = {
 };
 // 图库每页张数：可选，记在浏览器里（接口一次最多 200 张）
 const PER_PAGE_OPTIONS = [36, 60, 100, 200];
+const REVIEW_PAGE_SIZE = 48;   // 标注系统页“收不进来的标注”、已排除的图：每页张数（一页画太多图网页会卡）
 let perPage = (() => { try { const n = +localStorage.getItem("lota-per-page"); return PER_PAGE_OPTIONS.includes(n) ? n : 36; } catch { return 36; } })();
 const nav = [
   ["gallery", "原图与分拣", "M3 5h14v11H3z M4 14l4-5 3 3 2-2 3 4"],
@@ -112,7 +113,7 @@ function message(error) {
 }
 
 async function request(path, method = "GET", body, mode = "json") {
-  if(method==="GET" && state.annotationTask && /\/projects\/[^/]+\/(annotations|datasets|models|hub\/(ls-status|review-items|review-tab|excluded))(\?|$)/.test(path)){
+  if(method==="GET" && state.annotationTask && /\/projects\/[^/]+\/(annotations|datasets|models|hub\/(ls-status|review-items|review-tab|excluded|push-batches|batch-tab))(\?|$)/.test(path)){
     path+=(path.includes("?")?"&":"?")+"annotation_task="+encodeURIComponent(state.annotationTask);
   }
   const headers = {};
@@ -1129,8 +1130,8 @@ async function reviewItemsPanel(project,runAndRefresh){
   if(!items.length)return "";
   const kinds={rotated:"框是斜的",class:"类别名对不上",coverage:"没选确认选项",conflict:"标注不一致",geometry:"框的位置/大小有问题",unsure:"拿不准",stale:"加类别前的旧标注",other:"其他"};
   const counts={};for(const it of items)counts[it.kind]=(counts[it.kind]||0)+1;
-  const picked=new Set();let filter=Object.keys(counts)[0];
-  const grid=h("div",{class:"gallery"}),bar=h("div",{class:"actions"}),tabs=h("div",{class:"actions"});
+  const picked=new Set();let filter=Object.keys(counts)[0],pageNo=0;
+  const grid=h("div",{class:"gallery"}),bar=h("div",{class:"actions"}),tabs=h("div",{class:"actions"}),pager=h("div",{class:"panel tight rail pagination"});
   const media=(it)=>{
     const box=h("div",{class:"fix-media"},h("span",{class:"small muted"},"加载中…"));
     request(previewPath(project,it),"GET",undefined,"blob").then((blob)=>{
@@ -1141,18 +1142,40 @@ async function reviewItemsPanel(project,runAndRefresh){
     }).catch(()=>box.replaceChildren(h("span",{},"预览不可用")));
     return box;
   };
-  const draw=()=>{
-    tabs.replaceChildren(...Object.entries(counts).map(([k,n])=>button(kinds[k]+" "+n,()=>{filter=k;picked.clear();draw();},k===filter?"small primary":"small")));
-    const shown=items.filter((it)=>it.kind===filter);
-    grid.replaceChildren(...shown.map((it)=>{
-      const check=h("input",{type:"checkbox",checked:picked.has(it.image_id),onchange:(e)=>{e.target.checked?picked.add(it.image_id):picked.delete(it.image_id);draw();}});
-      return h("article",{class:"photo"+(picked.has(it.image_id)?" is-selected":"")},media(it),
-        h("div",{class:"photo-body"},h("strong",{class:"photo-name",title:it.image_id},it.image_id.slice(0,12)),
-          h("div",{class:"actions"},pill(it.reason,it.kind==="stale"?"":"warn"),it.max_rotation?pill("斜 "+it.max_rotation.toFixed(1)+"°",it.max_rotation>20?"bad":"warn"):""),
-          h("p",{class:"small muted"},it.fix),
-          h("div",{class:"rail"},h("label",{class:"photo-select"},check,"选取"),
-            ...it.links.filter((l)=>l.url).map((l)=>h("a",{href:l.url,target:"_blank",rel:"noopener",class:"small"},"LS #"+l.task+" ↗")))));
-    }));
+  // 一组可能上千张（加了新类别后旧标注全进“加类别前的旧标注”）：分页画，勾选只改这一张和按钮条，不整组重画、不重新下载预览
+  const PAGE=REVIEW_PAGE_SIZE;
+  const card=(it)=>{
+    const art=h("article",{class:"photo"+(picked.has(it.image_id)?" is-selected":"")});
+    const check=h("input",{type:"checkbox",checked:picked.has(it.image_id),onchange:(e)=>{
+      e.target.checked?picked.add(it.image_id):picked.delete(it.image_id);art.classList.toggle("is-selected",e.target.checked);drawBar();}});
+    art.append(media(it),
+      h("div",{class:"photo-body"},h("strong",{class:"photo-name",title:it.image_id},it.image_id.slice(0,12)),
+        h("div",{class:"actions"},pill(it.reason,it.kind==="stale"?"":"warn"),it.max_rotation?pill("斜 "+it.max_rotation.toFixed(1)+"°",it.max_rotation>20?"bad":"warn"):""),
+        h("p",{class:"small muted"},it.fix),
+        h("div",{class:"rail"},h("label",{class:"photo-select"},check,"选取"),
+          ...it.links.filter((l)=>l.url).map((l)=>h("a",{href:l.url,target:"_blank",rel:"noopener",class:"small"},"LS #"+l.task+" ↗")))));
+    return art;
+  };
+  const drawGrid=()=>{
+    const shown=items.filter((it)=>it.kind===filter),pages=Math.max(1,Math.ceil(shown.length/PAGE));
+    pageNo=Math.max(0,Math.min(pageNo,pages-1));
+    const part=shown.slice(pageNo*PAGE,(pageNo+1)*PAGE);
+    grid.replaceChildren(...part.map(card));
+    const go=(n)=>{pageNo=n;drawGrid();grid.scrollIntoView({block:"start",behavior:"smooth"});};
+    const jump=h("input",{type:"number",min:1,max:pages,value:pageNo+1,class:"page-jump","aria-label":"页码"});
+    jump.onkeydown=(e)=>{if(e.key==="Enter")go((parseInt(jump.value,10)||1)-1);};
+    pager.hidden=pages<=1;
+    pager.replaceChildren(h("span",{class:"small muted"},"第 "+(pageNo*PAGE+1)+"–"+(pageNo*PAGE+part.length)+" 张，共 "+shown.length+" 张（每页 "+PAGE+" 张）"),
+      h("div",{class:"actions"},
+        button("首页",()=>go(0),"small",{disabled:pageNo<=0}),
+        button("上一页",()=>go(pageNo-1),"small",{disabled:pageNo<=0}),
+        jump,h("span",{class:"small"},"/ "+pages),
+        button("下一页",()=>go(pageNo+1),"small",{disabled:pageNo>=pages-1}),
+        button("末页",()=>go(pages-1),"small",{disabled:pageNo>=pages-1})));
+  };
+  const drawTabs=()=>tabs.replaceChildren(...Object.entries(counts).map(([k,n])=>button(kinds[k]+" "+n,()=>{filter=k;picked.clear();pageNo=0;draw();},k===filter?"small primary":"small")));
+  const drawBar=()=>{
+    const shown=items.filter((it)=>it.kind===filter),page=shown.slice(pageNo*PAGE,(pageNo+1)*PAGE).map((it)=>it.image_id);
     const ids=[...picked],all=shown.map((it)=>it.image_id),use=ids.length?ids:all,label=ids.length?"所选 "+ids.length+" 张":"这一组 "+all.length+" 张";
     const lsTab=async(ev)=>{   // 后台给任务打标记（几百个要一两分钟），按钮上显示进度；完了再打开 Label Studio
       const btn=ev?.currentTarget,kind=filter,url=pathFor(project)+"/hub/review-tab";
@@ -1174,7 +1197,8 @@ async function reviewItemsPanel(project,runAndRefresh){
     };
     bar.replaceChildren(
       button("在 Label Studio 里只看这一组 ↗",lsTab,"primary"),
-      button(picked.size===shown.length?"取消全选":"全选这一组",()=>{if(picked.size===shown.length)picked.clear();else all.forEach((i)=>picked.add(i));draw();},"small"),
+      page.length<all.length?button(page.every((i)=>picked.has(i))?"取消本页":"选中本页",()=>{const on=!page.every((i)=>picked.has(i));page.forEach((i)=>on?picked.add(i):picked.delete(i));drawGrid();drawBar();},"small"):"",
+      button(picked.size===shown.length?"取消全选":"全选这一组（"+all.length+" 张）",()=>{if(picked.size===shown.length)picked.clear();else all.forEach((i)=>picked.add(i));drawGrid();drawBar();},"small"),
       filter==="rotated"?button("斜框转正（"+label+"）",runAndRefresh("labels.straighten",{image_ids:use},"斜框转正"),"primary"):"",
       filter==="coverage"?button("批量补确认（"+label+"）",(ev)=>{
         const fixable=["Confirm all target classes have been reviewed","Confirm the single image category"];
@@ -1191,32 +1215,71 @@ async function reviewItemsPanel(project,runAndRefresh){
         return runAndRefresh("labels.exclude",{image_ids:ids,delete_in_label_studio:true},"排除质量不行的图")(ev);
       },"danger",{title:"标成已排除（可恢复），并删掉 Label Studio 里的任务"}));
   };
+  const draw=()=>{drawTabs();drawGrid();drawBar();};
   draw();
   return panel(h("strong",{},"收不进来的标注："+items.length+" 张"),
     h("p",{class:"small muted"},"在 Label Studio 提交了、但引擎没收进来（或要重新确认）的图。点上面的分组看每一类；“LS #…” 直接打开那个任务，改好提交后点“立即回收标注”，改好的会从这里消失。"),
     filter==="rotated"||counts.rotated?h("p",{class:"small muted"},"斜框转正：把斜框改成刚好包住它的水平框（直接改 Label Studio 里的标注，然后自动回收）。角度大于 45° 的不自动转，请在 Label Studio 里重画。"):"",
-    tabs,bar,grid);
+    counts.stale?h("p",{class:"small muted"},"“加类别前的旧标注”："+counts.stale+" 张是加新类别之前标的，没找过新类别，所以先不收。旧图里确定没有新类别 → 上面“旧标注认定不含新加的类别…”一次认定；可能有 → “送回 Label Studio 复核”补画。"):"",
+    tabs,bar,grid,pager);
+}
+// 最近几次“提交所选图片”：新抽的照片类型、新加类别要标的图送进 Label Studio 后混在几千个旧任务里找不到，这里一键只看这一批
+async function pushBatchesPanel(project){
+  const batches=await request(pathFor(project)+"/hub/push-batches").catch(()=>[]);
+  if(!batches.length)return "";
+  const url=pathFor(project)+"/hub/batch-tab";
+  const openTab=(b)=>async(ev)=>{   // 后台给任务打标记，按钮上显示进度；完了打开 Label Studio 的标签页
+    const btn=ev?.currentTarget,old=btn?.textContent;
+    const w=window.open("about:blank","_blank");   // 先开窗口再填地址，免得被浏览器当弹窗拦掉
+    if(w)w.document.write("<p style='font:15px sans-serif;padding:24px'>正在准备 Label Studio 标签页，请稍候…</p>");
+    if(btn)btn.disabled=true;
+    try{
+      let j=await request(url,"POST",{job_id:b.job_id,step:b.step,annotation_task:state.annotationTask||""});
+      while(j.running){
+        if(btn)btn.textContent=j.total?`准备中 ${j.done}/${j.total}…`:"准备中…";
+        await new Promise((r)=>setTimeout(r,1500));
+        j=await request(url);
+      }
+      if(j.error)throw new Error(j.error);
+      notifyUser(j.result.message);
+      if(w&&j.result.url)w.location=j.result.url;else{if(w)w.close();if(j.result.url)window.open(j.result.url,"_blank");}
+    }catch(e){if(w)w.close();notifyUser(e.message,true);}
+    finally{if(btn){btn.disabled=false;btn.textContent=old;}}
+  };
+  const when=(t)=>{const d=new Date(t*1000);return isNaN(d)?"":d.toLocaleString("zh-CN",{hour12:false});};
+  return panel(h("strong",{},"最近提交的批次"),
+    h("p",{class:"small muted"},"刚提交的图混在 Label Studio 几千个旧任务里不好找：点“在 Label Studio 里只看这一批”，会建一个“LOTA·最近提交的一批”标签页，只显示这一批（换一批再点就换成那一批）。"),
+    ...batches.map((b,i)=>h("div",{class:"rail"},
+      h("div",{class:"actions"},h("strong",{},when(b.created)),h("span",{},b.images+" 张"+(b.prelabel?"（带模型预测）":"")),
+        b.pushed!=null?h("span",{class:"small muted"},"新送去 "+b.pushed+(b.existing?"，已在 Label Studio "+b.existing:"")):"",
+        ...(b.categories||[]).map(([c,n])=>pill(c+" "+n,""))),
+      button("在 Label Studio 里只看这一批 ↗",openTab(b),i===0?"small primary":"small"))));
 }
 // 从当前标注任务里排除了的图（质量不行）：看图、恢复
 async function excludedImagesPanel(project,runAndRefresh){
   const items=await request(pathFor(project)+"/hub/excluded").catch(()=>[]);
   if(!items.length)return "";
   const open=()=>{
-    const picked=new Set(),grid=h("div",{class:"gallery"});
-    const draw=()=>grid.replaceChildren(...items.map((it)=>{
+    const picked=new Set(),grid=h("div",{class:"gallery"}),pager=h("div",{class:"actions"}),PAGE=REVIEW_PAGE_SIZE,pages=Math.ceil(items.length/PAGE);let pageNo=0;
+    const draw=()=>{
+      pager.replaceChildren(...(pages>1?[button("上一页",()=>{pageNo--;draw();},"small",{disabled:pageNo<=0}),
+        h("span",{class:"small"},"第 "+(pageNo+1)+" / "+pages+" 页（共 "+items.length+" 张）"),
+        button("下一页",()=>{pageNo++;draw();},"small",{disabled:pageNo>=pages-1})]:[]));
+      grid.replaceChildren(...items.slice(pageNo*PAGE,(pageNo+1)*PAGE).map((it)=>{
       const img=h("div",{class:"fix-media"},h("span",{class:"small muted"},"加载中…"));
       request(previewPath(project,it),"GET",undefined,"blob").then((blob)=>{const u=URL.createObjectURL(blob),el=h("img",{alt:""});
         el.addEventListener("load",()=>URL.revokeObjectURL(u),{once:true});el.src=u;img.replaceChildren(el);}).catch(()=>img.replaceChildren(h("span",{},"预览不可用")));
       const check=h("input",{type:"checkbox",checked:picked.has(it.image_id),onchange:(e)=>{e.target.checked?picked.add(it.image_id):picked.delete(it.image_id);}});
       return h("article",{class:"photo"},img,h("div",{class:"photo-body"},h("strong",{class:"photo-name",title:it.image_id},it.image_id.slice(0,12)),
         h("p",{class:"small muted"},(it.note||"")+(it.at?" · "+it.at:"")),h("label",{class:"photo-select"},check,"选取")));
-    }));
+      }));
+    };
     draw();
     openDialog("已从标注中排除的图（"+items.length+" 张）",h("div",{},
       h("p",{class:"small muted"},"这些图不进这个标注任务的数据集、不再送去标注。恢复后，删掉了 Label Studio 任务的要重新“提交所选图片”。图库里的照片一直都在。"),
       h("div",{class:"actions"},button("恢复所选",(ev)=>{
         if(!picked.size){notifyUser("先勾选要恢复的图",true);return;}
-        dialog.close();return runAndRefresh("labels.exclude",{image_ids:[...picked],restore:true},"恢复排除的图")(ev);},"primary")),grid),true);
+        dialog.close();return runAndRefresh("labels.exclude",{image_ids:[...picked],restore:true},"恢复排除的图")(ev);},"primary")),grid,pager),true);
   };
   return panel(h("div",{class:"rail"},h("strong",{},"已从标注中排除："+items.length+" 张"),button("查看 / 恢复",open,"small")),
     h("p",{class:"small muted"},"在“收不进来的标注”里因为质量不行排除的图。"));
@@ -1253,7 +1316,7 @@ async function ackNewClassesDialog(project,withTask){
 
 async function labelsPage(){
   const project=state.project;
-  const [ls,annotations]=await Promise.all([request(pathFor(project)+"/hub/ls-status").catch(e=>({connected:false,error:e.message})),request(pathFor(project)+"/annotations")]);
+  const ls=await request(pathFor(project)+"/hub/ls-status").catch(e=>({connected:false,error:e.message}));
   // 直接排“回收标注”任务（不弹参数框），完成后刷新本页
   const pullNow=asyncClick(async()=>{const job=await queueTool("labels.pull",{},project,false);notifyUser("正在从 Label Studio 回收标注…");
     trackJob(project,job,"回收标注",()=>{if(state.tab==="labels"&&state.project?.id===project.id)refresh("labels");});});
@@ -1284,6 +1347,7 @@ async function labelsPage(){
         async()=>{await request(pathFor(project)+"/tools/labels.ls_webhook","POST",withTask({enabled:true,engine_url:"http://127.0.0.1:8795"}));await initialize(project.id);})))):"";
   const reviewPanel=await reviewItemsPanel(project,runAndRefresh);
   const excludedPanel=await excludedImagesPanel(project,runAndRefresh);
+  const batchesPanel=await pushBatchesPanel(project);
   let status;
   if(!ls.connected)status=panel(h("strong",{},"Label Studio"),h("p",{},(taskDef?"标注任务“"+taskDef.name+"”":"这个子项目")+"还没连接 Label Studio。第一次“提交所选图片”时会自动按标签建项目。"));
   else if(ls.error)status=panel(h("strong",{},"Label Studio 项目 #"+ls.project_id),h("p",{class:"error"},"连不上 Label Studio："+ls.error));
@@ -1305,9 +1369,21 @@ async function labelsPage(){
     guideText,h("div",{class:"actions"},button("保存并同步到 Label Studio",asyncClick(async()=>{
       const r=await request(guideUrl,"PUT",{text:guideText.value});notifyUser("标注规范已保存；"+r.label_studio);}),"primary")));
   return h("div",{},page("标注系统","从已抽取图片提交任务，保留人工复核结果。"),
-    annotationTaskPicker(),classesPanel,status,cfgPanel,reviewPanel,excludedPanel,guidePanel,panel(button("提交所选图片",()=>toolDialog("labels.push")),button("回收标注（选参数）",()=>toolDialog("labels.pull")),button("给已有任务补模型预测",()=>toolDialog("labels.add_predictions"),"",{title:"新训练的模型给 Label Studio 里还没标的任务画上预测框；补完在 Label Studio 的 Create Annotations From Predictions 里能选到它"}),button("按类别重新检查",()=>toolDialog("labels.class_tab"),"",{title:"把标了某个类别（比如杂草）的图集中到 Label Studio 的“LOTA·重查 <类别>”标签页，在那里整体重新看一遍；可只看某个数据集里的图。改完回收标注"}),
+    annotationTaskPicker(),classesPanel,status,cfgPanel,batchesPanel,reviewPanel,excludedPanel,guidePanel,panel(button("提交所选图片",()=>toolDialog("labels.push")),button("回收标注（选参数）",()=>toolDialog("labels.pull")),button("给已有任务补模型预测",()=>toolDialog("labels.add_predictions"),"",{title:"新训练的模型给 Label Studio 里还没标的任务画上预测框；补完在 Label Studio 的 Create Annotations From Predictions 里能选到它"}),button("按类别重新检查",()=>toolDialog("labels.class_tab"),"",{title:"把标了某个类别（比如杂草）的图集中到 Label Studio 的“LOTA·重查 <类别>”标签页，在那里整体重新看一遍；可只看某个数据集里的图。改完回收标注"}),
     button("导入标注 JSON",()=>toolDialog("labels.import"))),
-    h("details",{},h("summary",{},"标注明细（原始数据）"),code(annotations)));
+    rawAnnotations(project));
+}
+// 标注明细原始数据：几千条 JSON 直接塞进页面也会卡，展开时才取，只显示前 200 条
+function rawAnnotations(project){
+  const body=h("div",{},empty("展开时加载…"));let loaded=false;
+  const box=h("details",{},h("summary",{},"标注明细（原始数据）"),body);
+  box.addEventListener("toggle",async()=>{
+    if(!box.open||loaded)return;loaded=true;
+    try{const all=await request(pathFor(project)+"/annotations"),list=Array.isArray(all)?all:null;
+      body.replaceChildren(list&&list.length>200?h("p",{class:"small muted"},"共 "+list.length+" 条，只显示前 200 条"):"",code(list?list.slice(0,200):all));}
+    catch(e){loaded=false;body.replaceChildren(h("p",{class:"error"},e.message));}
+  });
+  return box;
 }
 async function datasetsPage(){
  return h("div",{},page("数据集版本","发布时核对标注、站点划分和文件哈希。"),

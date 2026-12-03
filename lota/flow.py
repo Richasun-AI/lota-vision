@@ -931,6 +931,53 @@ def review_tab(directory, ls_cfg, task, classes, kind, public_url="", progress=N
                       public_url or ls_cfg.get("base_url") or "", progress)
 
 
+BATCH_TAB_TITLE = "LOTA·最近提交的一批"
+
+
+def batch_tab(directory, ls_cfg, image_ids, public_url="", progress=None):
+    """在 Label Studio 里建（或刷新）“LOTA·最近提交的一批”标签页，只显示这一次“提交所选图片”送去的任务
+    （新加的类别、新抽的照片类型混在几千个旧任务里找不到时用）。换一批再点，标签页换成那一批。"""
+    import sqlite3
+    from contextlib import closing
+    if not ls_cfg or not ls_cfg.get("project_id"):
+        raise ValueError("还没连接 Label Studio")
+    pid, wanted = ls_cfg["project_id"], set(image_ids)
+    db = Path(directory) / "annotations" / "index.sqlite3"
+    want = set()
+    if db.is_file():
+        with closing(sqlite3.connect(db, timeout=10)) as conn:
+            want = {int(remote) for image_id, project, remote in
+                    conn.execute("SELECT image_id, project_id, remote_id FROM label_studio_links")
+                    if str(project) == str(pid) and image_id in wanted}
+    if not want:
+        raise ValueError(f"这一批图在当前 Label Studio 项目 #{pid} 里找不到任务（可能提交到了别的项目，或任务已删）")
+    out = ls_tag_tab(_ls_client(ls_cfg), pid, "lota_batch", "1", want, BATCH_TAB_TITLE, (),
+                     public_url or ls_cfg.get("base_url") or "", progress)
+    if len(want) < len(wanted):
+        out["message"] += f"；另有 {len(wanted) - len(want)} 张不在项目 #{pid} 里"
+    return out
+
+
+def batch_tab_start(directory, ls_cfg, image_ids, public_url=""):
+    """后台跑 batch_tab（要逐个改任务）；再调 review_tab_status(directory, "batch") 看进度 / 结果"""
+    import threading
+    key = (str(directory), "batch")
+    j = _TAB_JOBS.get(key)
+    if j and j["running"]:
+        return j
+    j = _TAB_JOBS[key] = {"running": True, "done": 0, "total": 0, "result": None, "error": None}
+
+    def run():
+        try:
+            j["result"] = batch_tab(directory, ls_cfg, image_ids, public_url, progress=j)
+        except Exception as e:
+            j["error"] = str(e)
+        finally:
+            j["running"] = False
+    threading.Thread(target=run, daemon=True).start()
+    return j
+
+
 def ls_tag_tab(client, pid, field, value, want, title, extra_filters=(), base_url="", progress=None, on_step=None):
     """Label Studio 里建（或刷新）一个标签页，只显示 want 里的任务：给这些任务的 data 加字段 field=value
     （其他字段原样不动），标签页按这个字段筛选；不在 want 里、但还带着这个标记的任务把字段去掉。"""
