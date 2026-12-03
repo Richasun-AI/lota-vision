@@ -167,6 +167,71 @@ def qa_tab(c, qa_id, issue="", skip_decided=True):
 TOOLS["quality.ls_tab"] = Tool("质检结果送到 Label Studio 标签页", QaTab, qa_tab)
 
 
+class ClassTab(Spec):
+    class_name: str = Field(min_length=1)
+    dataset_version: str = ""              # 空 = 这个标注任务里所有收回来的标注；填了只看这个数据集里的图
+
+
+def images_with_class(project_dir, task, class_name, dataset_version=""):
+    """当前标注里含这个类别的图（image_id 排好序）；排除掉的图不算；给了数据集就只看数据集里的图"""
+    from .labels import excluded_images
+    root = Path(project_dir)
+    db = root / "annotations" / "index.sqlite3"
+    if not db.is_file():
+        return []
+    with closing(sqlite3.connect(db, timeout=10)) as conn:
+        rows = conn.execute("SELECT r.image_id, r.labels FROM current_annotations AS c JOIN revisions AS r "
+                            "USING (task, image_id, revision) WHERE c.task = ? AND r.status = 'accepted'", (task,)).fetchall()
+    hit = set()
+    for image_id, labels in rows:
+        labels = json.loads(labels or "[]")
+        names = {l[0] for l in labels if isinstance(l, (list, tuple)) and l} if task in ("detect", "segment", "obb", "pose") else set(labels)
+        if class_name in names:
+            hit.add(image_id)
+    if dataset_version:
+        man = root / "datasets" / Path(dataset_version).name / "manifest.json"
+        if not man.is_file():
+            raise ValueError(f"没有这个数据集：{dataset_version}")
+        hit &= {i["image_id"] for i in json.loads(man.read_text(encoding="utf-8")).get("images", [])}
+    hit -= set(excluded_images(root))
+    return sorted(hit)
+
+
+def class_tab(c, class_name, dataset_version=""):
+    """把标了某个类别的图在 Label Studio 里集中到一个标签页（“LOTA·重查 <类别>”），整体重新检查：
+    在那里一张张看、改完点 Update；改完回收标注、重新打包数据集。再点一次会换成最新的清单。"""
+    import re
+    from . import progress
+    from .flow import _ls_client, ls_tag_tab
+    from .hub import load_settings
+    from .tasks import require_label_studio, source_project
+    root = Path(c.directory)
+    if class_name not in c.scenario.classes:
+        raise ValueError(f"这个标注任务里没有类别 {class_name}（现有：{', '.join(c.scenario.classes)}）")
+    images = images_with_class(root, c.scenario.task, class_name, dataset_version)
+    ls = require_label_studio(c)
+    pid = ls["project_id"]
+    links = {}
+    with closing(sqlite3.connect(root / "annotations" / "index.sqlite3", timeout=10)) as conn:
+        for image_id, project, remote in conn.execute("SELECT image_id, project_id, remote_id FROM label_studio_links"):
+            if str(project) == str(pid):
+                links[image_id] = int(remote)
+    want = {links[i] for i in images if i in links}
+    field = "lota_class_" + re.sub(r"[^0-9A-Za-z_]", "_", class_name)   # 每个类别一个字段：一张图有几个类别时，各自的标签页互不覆盖
+    public = load_settings(source_project(root))["label_studio"].get("public_url") or ""
+    out = ls_tag_tab(_ls_client(ls), pid, field, "1", want, f"LOTA·重查 {class_name}", base_url=public or ls.get("base_url") or "",
+                     on_step=lambda d, t: progress.report(d, t, "个任务", f"在 Label Studio 里标记 {d}/{t} 个任务"))
+    out.update({"images": len(images), "class_name": class_name, "dataset_version": dataset_version,
+                "not_in_label_studio": len(images) - sum(1 for i in images if i in links)})
+    if out["not_in_label_studio"]:
+        out["message"] += f"；另有 {out['not_in_label_studio']} 张不在当前 Label Studio 项目 #{pid} 里（在旧项目里标的，或导入的）"
+    out["message"] += "。改完点 Update，全部看完后回收标注，再打包新数据集"
+    return out
+
+
+TOOLS["labels.class_tab"] = Tool("按类别集中到 Label Studio 重新检查", ClassTab, class_tab)
+
+
 def _ls_links(root, public):
     db = Path(root) / "annotations" / "index.sqlite3"
     if not db.is_file():

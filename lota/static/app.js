@@ -984,6 +984,12 @@ async function toolDialog(id, preset = {}) {
         (c.accuracy != null ? " · 验证准确率 " + (c.accuracy * 100).toFixed(0) + "%" : "")]), info.classifiers[0].version);
     }
   }
+  if (id === "labels.class_tab") {   // 类别从当前标注任务（没选任务就用场景）的类别里选
+    const def = state.annotationTask ? (config.annotation_tasks || {})[state.annotationTask] : null;
+    const names = (def?.classes || config.classes || []);
+    extra.class_name = select(names.map(c => [c, c]), preset.class_name || names[0] || "");
+    notes.push(h("p", {class: "small muted"}, "会把当前标注里含这个类别的图（排除掉的不算）集中到 Label Studio 的“LOTA·重查 <类别>”标签页。数据集版本留空 = 全部收回来的标注；填了只看这个数据集里的图。改完一张点 Update，全部看完后点“回收标注”，再打包新数据集。"));
+  }
   if (TOOL_PITFALLS[id]) notes.push(pitfall(TOOL_PITFALLS[id]));
   const tasks = Object.keys(config.annotation_tasks || {});
   // 和新版工作流共用同一套参数定义：中文名、说明、下拉选项、推荐默认值（/api/nodes）
@@ -1299,7 +1305,7 @@ async function labelsPage(){
     guideText,h("div",{class:"actions"},button("保存并同步到 Label Studio",asyncClick(async()=>{
       const r=await request(guideUrl,"PUT",{text:guideText.value});notifyUser("标注规范已保存；"+r.label_studio);}),"primary")));
   return h("div",{},page("标注系统","从已抽取图片提交任务，保留人工复核结果。"),
-    annotationTaskPicker(),classesPanel,status,cfgPanel,reviewPanel,excludedPanel,guidePanel,panel(button("提交所选图片",()=>toolDialog("labels.push")),button("回收标注（选参数）",()=>toolDialog("labels.pull")),button("给已有任务补模型预测",()=>toolDialog("labels.add_predictions"),"",{title:"新训练的模型给 Label Studio 里还没标的任务画上预测框；补完在 Label Studio 的 Create Annotations From Predictions 里能选到它"}),
+    annotationTaskPicker(),classesPanel,status,cfgPanel,reviewPanel,excludedPanel,guidePanel,panel(button("提交所选图片",()=>toolDialog("labels.push")),button("回收标注（选参数）",()=>toolDialog("labels.pull")),button("给已有任务补模型预测",()=>toolDialog("labels.add_predictions"),"",{title:"新训练的模型给 Label Studio 里还没标的任务画上预测框；补完在 Label Studio 的 Create Annotations From Predictions 里能选到它"}),button("按类别重新检查",()=>toolDialog("labels.class_tab"),"",{title:"把标了某个类别（比如杂草）的图集中到 Label Studio 的“LOTA·重查 <类别>”标签页，在那里整体重新看一遍；可只看某个数据集里的图。改完回收标注"}),
     button("导入标注 JSON",()=>toolDialog("labels.import"))),
     h("details",{},h("summary",{},"标注明细（原始数据）"),code(annotations)));
 }

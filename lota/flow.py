@@ -2037,7 +2037,7 @@ NODE_GROUPS = [
                      "workflow.route", "selection.files"]),
     ("③ 照片分类", ["types.classify_by_weights", "curation.suggest", "curation.backfill_types", "curation.confirm", "curation.unconfirm", "curation.train", "curation.reclassify",
                    "sorting.classify"]),
-    ("④ 标注", ["labels.ls_setup", "labels.ls_guide", "labels.push", "labels.push_prelabel", "labels.add_predictions", "labels.rereview", "labels.exclude", "labels.pull", "labels.import",
+    ("④ 标注", ["labels.ls_setup", "labels.ls_guide", "labels.push", "labels.push_prelabel", "labels.add_predictions", "labels.class_tab", "labels.rereview", "labels.exclude", "labels.pull", "labels.import",
                "labels.import_yolo", "labels.ls_video", "labels.ls_webhook", "quality.mistakes"]),
     ("⑤ 数据集与训练", ["image.enhance", "dataset.publish", "dataset.freeze_test", "model.train", "model.train_classic", "model.train_semseg",
                       "model.register", "model.evaluate", "model.alias"]),
